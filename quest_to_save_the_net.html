@@ -1,0 +1,849 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Digimon: Quest to Save the Net</title>
+<style>
+  /* =========================================================
+     1. GLOBAL PAGE & CONTAINER LAYOUT
+     Controls outer background, centering, and the 800x600 game frame.
+     ========================================================= */
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #050a14;
+    color: #fff;
+    font-family: 'Courier New', Courier, monospace;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    height: 100vh;
+    overflow: hidden;
+  }
+  #game-container {
+    position: relative;
+    width: 800px;
+    height: 600px;
+    border: 4px solid #00f0ff;
+    box-shadow: 0 0 25px rgba(0, 240, 255, 0.4);
+    background: #000;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  /* =========================================================
+     2. OVERLAY SCREENS, BUTTONS, HUD & EVOLUTION BANNER
+     Styles menus, end screens, top status bars, and pop-up alerts.
+     ========================================================= */
+  .overlay {
+    position: absolute;
+    inset: 0;
+    background: rgba(5, 12, 28, 0.9);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    text-align: center;
+    padding: 30px;
+    z-index: 10;
+  }
+  .hidden { display: none !important; }
+  h1 {
+    font-size: 32px;
+    color: #ffae00;
+    text-shadow: 2px 2px #ff3300;
+    margin-bottom: 10px;
+  }
+  p {
+    font-size: 16px;
+    line-height: 1.5;
+    margin-bottom: 20px;
+    color: #b8eaff;
+    max-width: 620px;
+  }
+  .btn-group {
+    display: flex;
+    gap: 20px;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  button {
+    background: #0055ff;
+    color: #fff;
+    border: 2px solid #00f0ff;
+    padding: 12px 24px;
+    font-size: 18px;
+    font-family: inherit;
+    font-weight: bold;
+    cursor: pointer;
+    transition: 0.15s;
+  }
+  button:hover {
+    background: #00f0ff;
+    color: #000;
+    transform: scale(1.05);
+  }
+  #hud {
+    position: absolute;
+    top: 12px;
+    left: 15px;
+    right: 15px;
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 14px;
+    font-weight: bold;
+    pointer-events: none;
+    text-shadow: 1px 1px 2px #000;
+    z-index: 5;
+  }
+  .hud-box {
+    background: rgba(0, 20, 40, 0.75);
+    border: 1px solid #00f0ff;
+    padding: 6px 10px;
+    white-space: nowrap;
+  }
+  #evo-banner {
+    position: absolute;
+    top: 62px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: rgba(0, 20, 45, 0.9);
+    border: 2px solid #ffae00;
+    color: #00ff88;
+    padding: 8px 18px;
+    font-size: 15px;
+    font-weight: bold;
+    z-index: 6;
+    pointer-events: none;
+    text-align: center;
+  }
+</style>
+</head>
+<body>
+
+<!-- =========================================================
+     3. DOM STRUCTURE (HUD, CANVAS & SCREENS)
+     Holds the drawing canvas and toggles screens via `.hidden`.
+     ========================================================= -->
+<div id="game-container">
+  <!-- Live stats bar shown during active gameplay -->
+  <div id="hud" class="hidden">
+    <div class="hud-box" id="hud-char">DIGIMON: AGUMON</div>
+    <div class="hud-box" id="hud-hp">HP: 10/10</div>
+    <div class="hud-box" id="hud-ammo">E-MAILS: 15</div>
+    <div class="hud-box" id="hud-stage">STAGE: 1/3</div>
+    <div class="hud-box" id="hud-score">SCORE: 0 / 1000</div>
+  </div>
+
+  <!-- Temporary notification banner for evolution and boss alerts -->
+  <div id="evo-banner" class="hidden"></div>
+
+  <!-- Main 2D rendering surface -->
+  <canvas id="gameCanvas" width="800" height="600"></canvas>
+
+  <!-- Title / character selection overlay -->
+  <div id="start-screen" class="overlay">
+    <h1>QUEST TO SAVE THE NET</h1>
+    <p>Diaboromon's forces are invading the Internet! Blast DigiSpiders and viruses with E-Mails, dodge Black Gears, and rack up points to Digivolve and advance stages!</p>
+    <p><strong>Controls:</strong> Left/Right Arrows (or A/D) to Move &bull; Spacebar to Fire E-Mails</p>
+    <div class="btn-group">
+      <button onclick="startGame('Agumon')">Play as Agumon</button>
+      <button onclick="startGame('Tentomon')">Play as Tentomon</button>
+    </div>
+  </div>
+
+  <!-- Victory / defeat summary overlay -->
+  <div id="end-screen" class="overlay hidden">
+    <h1 id="end-title">GAME OVER</h1>
+    <p id="end-message">The Internet has been corrupted.</p>
+    <p id="end-score" style="font-size:20px; color:#ffae00;"></p>
+    <button onclick="resetToMenu()">Play Again</button>
+  </div>
+</div>
+
+<script>
+/* =========================================================
+   4. TUNNEL GEOMETRY & PROGRESSION CONSTANTS
+   Define tunnel center, inner/outer radii, and score milestones.
+   ========================================================= */
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+const CX = canvas.width / 2;
+const CY = canvas.height / 2;
+const MAX_RADIUS = 250; // Outer rim where the player orbits
+const MIN_RADIUS = 20;  // Far center of the tunnel where entities spawn
+
+// Score thresholds: [Stage 1 start, Champion/Stage 2, Ultimate/Stage 3, Boss]
+const STAGE_THRESHOLDS = [0, 1000, 2000, 3000];
+
+/* =========================================================
+   5. GAME STATE, PLAYER, ENTITIES & BOSS VARIABLES
+   Tracks current mode, stats, active objects, and boss behavior.
+   ========================================================= */
+let state = 'MENU'; // 'MENU' | 'PLAYING' | 'BOSS' | 'END'
+let selectedPartner = 'Agumon'; // 'Agumon' | 'Tentomon'
+let evolutionLevel = 1; // 1 = Rookie, 2 = Champion, 3 = Ultimate
+let hp = 10;
+let maxHp = 10;
+let ammo = 15;
+let score = 0;
+let stage = 1;
+let tunnelOffset = 0; // Animates moving tunnel rings
+let bannerTimer = 0;  // Frames remaining before hiding evo-banner
+
+// Player orbital state (lower max speed + acceleration/damping for controlled turning)
+let playerAngle = Math.PI / 2; // Starts at bottom of circle
+let playerVel = 0;             // Current angular velocity (radians/frame)
+const playerSpeed = 0.028;     // Max turn speed (radians/frame)
+const playerAccel = 0.007;     // Acceleration toward max turn speed
+const playerDamping = 0.82;    // Glide/stop damping when keys are released
+let invulnTimer = 0;           // Brief immunity frames after taking damage
+
+// Active gameplay arrays and spawn timer
+let bullets = [];
+let enemies = [];
+let particles = [];
+let spawnTimer = 0;
+
+// Boss state (Infermon)
+let boss = {
+  hp: 30,
+  maxHp: 30,
+  angle: -Math.PI / 2,
+  moveDir: 1,
+  attackTimer: 0
+};
+
+/* =========================================================
+   6. INPUT LISTENERS
+   Tracks held movement keys and triggers firing on Spacebar.
+   ========================================================= */
+const keys = {};
+window.addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (e.code === 'Space' && (state === 'PLAYING' || state === 'BOSS')) {
+    e.preventDefault();
+    shootEmail();
+  }
+});
+window.addEventListener('keyup', e => keys[e.code] = false);
+
+/* =========================================================
+   7. UI, EVOLUTION & PROGRESSION HELPERS
+   Computes Digimon names, power, speeds, HUD text, and rank-ups.
+   ========================================================= */
+function showBanner(text, color = '#00ff88', frames = 130) {
+  const el = document.getElementById('evo-banner');
+  el.innerText = text;
+  el.style.color = color;
+  el.classList.remove('hidden');
+  bannerTimer = frames;
+}
+
+function getDigimonName() {
+  if (selectedPartner === 'Agumon') {
+    if (evolutionLevel >= 3) return 'METALGREYMON';
+    if (evolutionLevel === 2) return 'GREYMON';
+    return 'AGUMON';
+  } else {
+    if (evolutionLevel >= 3) return 'MEGAKABUTERIMON';
+    if (evolutionLevel === 2) return 'KABUTERIMON';
+    return 'TENTOMON';
+  }
+}
+
+function getAttackPower() {
+  // Damage dealt per E-Mail shot scales with evolution stage
+  return evolutionLevel;
+}
+
+function getStageEnemySpeed() {
+  // Base inbound speed plus a small per-stage increase
+  return 0.0022 + (stage - 1) * 0.0007;
+}
+
+function getNextTargetScore() {
+  if (stage === 1) return STAGE_THRESHOLDS[1];
+  if (stage === 2) return STAGE_THRESHOLDS[2];
+  return STAGE_THRESHOLDS[3];
+}
+
+function updateHUD() {
+  document.getElementById('hud-char').innerText = `DIGIMON: ${getDigimonName()}`;
+  document.getElementById('hud-hp').innerText = `HP: ${Math.max(0, hp)}/${maxHp}`;
+  document.getElementById('hud-ammo').innerText = `E-MAILS: ${ammo}`;
+  document.getElementById('hud-stage').innerText = state === 'BOSS' ? 'BOSS: INFERMON' : `STAGE: ${stage}/3`;
+  const target = getNextTargetScore();
+  document.getElementById('hud-score').innerText = state === 'BOSS'
+    ? `SCORE: ${score}`
+    : `SCORE: ${score} / ${target}`;
+}
+
+function checkScoreProgression() {
+  if (state === 'BOSS' || state === 'END') return;
+
+  // Champion evolution at 1,000 points
+  if (score >= STAGE_THRESHOLDS[1] && evolutionLevel < 2) {
+    evolutionLevel = 2;
+    stage = 2;
+    hp = Math.min(maxHp, hp + 3);
+    ammo += 6;
+    showBanner(`DIGIVOLVED TO ${getDigimonName()}! Stage 2 (+3 HP, +6 E-Mails)`);
+  }
+
+  // Ultimate evolution at 2,000 points
+  if (score >= STAGE_THRESHOLDS[2] && evolutionLevel < 3) {
+    evolutionLevel = 3;
+    stage = 3;
+    hp = Math.min(maxHp, hp + 4);
+    ammo += 8;
+    showBanner(`WARP DIGIVOLVED TO ${getDigimonName()}! Stage 3 (+4 HP, +8 E-Mails)`, '#ffae00');
+  }
+
+  // Boss encounter at 3,000 points
+  if (score >= STAGE_THRESHOLDS[3] && state === 'PLAYING') {
+    startBossStage();
+  }
+}
+
+/* =========================================================
+   8. GAME LIFECYCLE & SPAWNING
+   Starts/resets runs, spawns entities, fires shots, and ends game.
+   ========================================================= */
+function startGame(partner) {
+  selectedPartner = partner;
+  evolutionLevel = 1;
+  hp = 10;
+  ammo = 15;
+  score = 0;
+  stage = 1;
+  spawnTimer = 0;
+  bannerTimer = 0;
+  playerAngle = Math.PI / 2;
+  bullets = [];
+  enemies = [];
+  particles = [];
+
+  document.getElementById('start-screen').classList.add('hidden');
+  document.getElementById('end-screen').classList.add('hidden');
+  document.getElementById('evo-banner').classList.add('hidden');
+  document.getElementById('hud').classList.remove('hidden');
+
+  state = 'PLAYING';
+  updateHUD();
+}
+
+function resetToMenu() {
+  state = 'MENU';
+  document.getElementById('end-screen').classList.add('hidden');
+  document.getElementById('evo-banner').classList.add('hidden');
+  document.getElementById('hud').classList.add('hidden');
+  document.getElementById('start-screen').classList.remove('hidden');
+}
+
+function shootEmail() {
+  if (ammo <= 0) return;
+  ammo--;
+  bullets.push({
+    angle: playerAngle,
+    z: 1.0, // Starts at outer rim (1.0) and travels inward toward center (0.0)
+    speed: 0.02,
+    power: getAttackPower()
+  });
+  updateHUD();
+}
+
+function spawnEntity() {
+  const angle = Math.random() * Math.PI * 2;
+  const roll = Math.random();
+  let type = 'spider';
+
+  // Favor mailboxes when ammo is low so players don't get stuck out of shots
+  if (ammo <= 5 && roll < 0.35) {
+    type = 'mailbox';
+  } else if (roll < 0.2) {
+    type = 'mailbox';
+  } else if (roll < 0.56) {
+    type = 'spider';
+  } else if (roll < 0.8) {
+    type = 'debris';
+  } else {
+    type = 'gear';
+  }
+
+  enemies.push({
+    type: type,
+    angle: angle,
+    z: 0.02, // Starts near center and moves outward toward player (1.0)
+    speed: getStageEnemySpeed() * (type === 'gear' ? 0.9 : 1.0),
+    hp: type === 'debris' ? 2 : 1,
+    rot: 0
+  });
+}
+
+function startBossStage() {
+  state = 'BOSS';
+  boss.hp = 30;
+  boss.maxHp = 30;
+  boss.angle = -Math.PI / 2;
+  boss.moveDir = 1;
+  boss.attackTimer = 0;
+  enemies = [];
+  bullets = [];
+  showBanner('WARNING: INFERMON APPEARED!', '#ff4466', 150);
+  updateHUD();
+}
+
+function endGame(victory) {
+  state = 'END';
+  document.getElementById('hud').classList.add('hidden');
+  document.getElementById('evo-banner').classList.add('hidden');
+  const title = document.getElementById('end-title');
+  const msg = document.getElementById('end-message');
+
+  if (victory) {
+    title.innerText = 'NET SAVED!';
+    title.style.color = '#00ff88';
+    msg.innerText = `You defeated Infermon with ${getDigimonName()} and saved the Internet!`;
+  } else {
+    title.innerText = 'CONNECTION LOST';
+    title.style.color = '#ff3333';
+    msg.innerText = 'Your Digimon ran out of energy before stopping the virus.';
+  }
+
+  document.getElementById('end-score').innerText = `FINAL SCORE: ${score}`;
+  document.getElementById('end-screen').classList.remove('hidden');
+}
+
+/* =========================================================
+   9. SIMULATION, MOVEMENT & COLLISION LOGIC
+   Updates positions, boss attacks, bullet hits, and player contacts.
+   ========================================================= */
+function createExplosion(x, y, color) {
+  for (let i = 0; i < 12; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const spd = 0.8 + Math.random() * 3.2;
+    particles.push({
+      x, y,
+      vx: Math.cos(a) * spd,
+      vy: Math.sin(a) * spd,
+      life: 25,
+      color
+    });
+  }
+}
+
+// Shortest angular distance between two angles on a 2*PI circle
+function angleDiff(a, b) {
+  let diff = Math.abs(a - b) % (Math.PI * 2);
+  return diff > Math.PI ? (Math.PI * 2) - diff : diff;
+}
+
+function update() {
+  // Advance tunnel ring scroll and countdown timers
+  tunnelOffset = (tunnelOffset + (0.008 + stage * 0.002)) % 1;
+
+  if (bannerTimer > 0) {
+    bannerTimer--;
+    if (bannerTimer === 0) {
+      document.getElementById('evo-banner').classList.add('hidden');
+    }
+  }
+
+  if (invulnTimer > 0) invulnTimer--;
+
+  // Move player clockwise/counter-clockwise around the outer rim
+  if (state === 'PLAYING' || state === 'BOSS') {
+    if (keys['ArrowLeft'] || keys['KeyA']) playerAngle += playerSpeed;
+    if (keys['ArrowRight'] || keys['KeyD']) playerAngle -= playerSpeed;
+  }
+
+  // Regular stage enemy spawning
+  if (state === 'PLAYING') {
+    spawnTimer++;
+    const spawnRate = Math.max(42, 75 - stage * 8);
+    if (spawnTimer >= spawnRate) {
+      spawnEntity();
+      spawnTimer = 0;
+    }
+  }
+
+  // Boss movement and orb/ammo attacks
+  if (state === 'BOSS') {
+    boss.angle += 0.018 * boss.moveDir;
+    if (Math.random() < 0.015) boss.moveDir *= -1;
+
+    boss.attackTimer++;
+    if (boss.attackTimer >= 62) {
+      boss.attackTimer = 0;
+      const isMailbox = ammo <= 4 && Math.random() < 0.45;
+      enemies.push({
+        type: isMailbox ? 'mailbox' : 'bossOrb',
+        angle: isMailbox ? Math.random() * Math.PI * 2 : boss.angle,
+        z: 0.12,
+        speed: 0.0042,
+        hp: 1,
+        rot: 0
+      });
+    }
+  }
+
+  // Update player E-Mail bullets moving inward toward center
+  for (let i = bullets.length - 1; i >= 0; i--) {
+    const b = bullets[i];
+    b.z -= b.speed;
+
+    // Check hit against Infermon during boss stage
+    if (state === 'BOSS' && b.z <= 0.18 && b.z >= 0.05) {
+      if (angleDiff(b.angle, boss.angle) < 0.35) {
+        boss.hp -= b.power;
+        score += 150;
+        const r = MIN_RADIUS + b.z * (MAX_RADIUS - MIN_RADIUS);
+        createExplosion(CX + Math.cos(b.angle) * r, CY + Math.sin(b.angle) * r, '#00f0ff');
+        bullets.splice(i, 1);
+        checkScoreProgression();
+        updateHUD();
+        if (boss.hp <= 0) {
+          score += 2000;
+          endGame(true);
+        }
+        continue;
+      }
+    }
+
+    // Check bullet collision against enemies (gears block shots without taking damage)
+    let hit = false;
+    for (let j = enemies.length - 1; j >= 0; j--) {
+      const e = enemies[j];
+      if (e.type === 'mailbox' || e.type === 'bossOrb') continue;
+
+      if (Math.abs(b.z - e.z) < 0.06 && angleDiff(b.angle, e.angle) < 0.22) {
+        hit = true;
+        const r = MIN_RADIUS + e.z * (MAX_RADIUS - MIN_RADIUS);
+        const ex = CX + Math.cos(e.angle) * r;
+        const ey = CY + Math.sin(e.angle) * r;
+
+        if (e.type === 'gear') {
+          createExplosion(ex, ey, '#888');
+        } else {
+          e.hp -= b.power;
+          if (e.hp <= 0) {
+            score += e.type === 'spider' ? 150 : 200;
+            createExplosion(ex, ey, e.type === 'spider' ? '#ff3333' : '#33ff66');
+            enemies.splice(j, 1);
+            checkScoreProgression();
+            updateHUD();
+          } else {
+            createExplosion(ex, ey, '#ffff00');
+          }
+        }
+        break;
+      }
+    }
+
+    if (hit || b.z <= 0.02) {
+      bullets.splice(i, 1);
+    }
+  }
+
+  // Update incoming enemies/pickups and check contact with player rim
+  for (let i = enemies.length - 1; i >= 0; i--) {
+    const e = enemies[i];
+    e.z += e.speed;
+    e.rot += 0.05;
+
+    if (e.z >= 0.92 && e.z <= 1.05 && angleDiff(e.angle, playerAngle) < 0.22) {
+      const px = CX + Math.cos(playerAngle) * MAX_RADIUS;
+      const py = CY + Math.sin(playerAngle) * MAX_RADIUS;
+
+      if (e.type === 'mailbox') {
+        ammo += 6;
+        score += 50;
+        createExplosion(px, py, '#ffdd00');
+        enemies.splice(i, 1);
+        checkScoreProgression();
+        updateHUD();
+        continue;
+      } else if (invulnTimer === 0) {
+        const dmg = e.type === 'spider' ? 2 : (e.type === 'gear' ? 3 : 2);
+        hp -= dmg;
+        invulnTimer = 45;
+        createExplosion(px, py, '#ff0000');
+        enemies.splice(i, 1);
+        updateHUD();
+        if (hp <= 0) {
+          endGame(false);
+          return;
+        }
+        continue;
+      }
+    }
+
+    // Remove entities that pass past the outer rim
+    if (e.z > 1.08) {
+      if (e.type === 'spider') {
+        score = Math.max(0, score - 50);
+        updateHUD();
+      }
+      enemies.splice(i, 1);
+    }
+  }
+
+  // Update burst particles
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx;
+    p.y += p.vy;
+    p.life--;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+}
+
+/* =========================================================
+   10. CANVAS RENDERING & MAIN LOOP
+   Draws tunnel perspective, Digimon forms, enemies, boss, and loop.
+   ========================================================= */
+function drawTunnel() {
+  ctx.fillStyle = '#030816';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Radial perspective lines
+  const spokes = 16;
+  ctx.strokeStyle = 'rgba(0, 180, 255, 0.25)';
+  ctx.lineWidth = 1;
+  for (let i = 0; i < spokes; i++) {
+    const a = (i / spokes) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(CX + Math.cos(a) * MIN_RADIUS, CY + Math.sin(a) * MIN_RADIUS);
+    ctx.lineTo(CX + Math.cos(a) * MAX_RADIUS, CY + Math.sin(a) * MAX_RADIUS);
+    ctx.stroke();
+  }
+
+  // Scrolling concentric rings for depth motion
+  const ringCount = 7;
+  for (let i = 0; i < ringCount; i++) {
+    let t = (i + tunnelOffset) / ringCount;
+    let r = MIN_RADIUS + Math.pow(t, 1.6) * (MAX_RADIUS - MIN_RADIUS);
+    ctx.strokeStyle = `rgba(0, 240, 255, ${0.15 + t * 0.5})`;
+    ctx.lineWidth = 1 + t * 1.5;
+    ctx.beginPath();
+    ctx.arc(CX, CY, r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Outer perimeter ring
+  ctx.strokeStyle = '#00f0ff';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(CX, CY, MAX_RADIUS, 0, Math.PI * 2);
+  ctx.stroke();
+}
+
+function drawPlayer() {
+  if (invulnTimer > 0 && Math.floor(invulnTimer / 4) % 2 === 0) return;
+
+  const x = CX + Math.cos(playerAngle) * MAX_RADIUS;
+  const y = CY + Math.sin(playerAngle) * MAX_RADIUS;
+
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(playerAngle + Math.PI / 2);
+
+  // Scale grows with Rookie (1), Champion (2), and Ultimate (3)
+  const scale = evolutionLevel === 3 ? 1.45 : (evolutionLevel === 2 ? 1.25 : 1.0);
+  ctx.scale(scale, scale);
+
+  if (selectedPartner === 'Agumon') {
+    ctx.fillStyle = evolutionLevel === 3 ? '#d0d7de' : '#ff9900';
+    ctx.beginPath();
+    ctx.arc(0, 0, 18, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (evolutionLevel >= 2) {
+      ctx.fillStyle = evolutionLevel === 3 ? '#ff5500' : '#8b4513';
+      ctx.beginPath();
+      ctx.moveTo(-14, -6); ctx.lineTo(0, -24); ctx.lineTo(14, -6);
+      ctx.fill();
+    }
+
+    ctx.fillStyle = '#00ff66';
+    ctx.fillRect(-8, -8, 5, 5);
+    ctx.fillRect(3, -8, 5, 5);
+  } else {
+    ctx.fillStyle = evolutionLevel === 3 ? '#ff9900' : (evolutionLevel === 2 ? '#2266ff' : '#ee2222');
+    ctx.beginPath();
+    ctx.arc(0, 0, 18, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#ffcc00';
+    ctx.beginPath();
+    ctx.moveTo(-5, -14); ctx.lineTo(0, evolutionLevel >= 2 ? -28 : -22); ctx.lineTo(5, -14);
+    ctx.fill();
+
+    ctx.fillStyle = '#00ff66';
+    ctx.beginPath();
+    ctx.arc(-7, -6, 4, 0, Math.PI * 2);
+    ctx.arc(7, -6, 4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+function drawEnemies() {
+  // Draw far objects (`z` smaller) first so closer objects overlap naturally
+  const sorted = [...enemies].sort((a, b) => a.z - b.z);
+
+  sorted.forEach(e => {
+    const r = MIN_RADIUS + e.z * (MAX_RADIUS - MIN_RADIUS);
+    const x = CX + Math.cos(e.angle) * r;
+    const y = CY + Math.sin(e.angle) * r;
+    const size = 6 + e.z * 22;
+
+    ctx.save();
+    ctx.translate(x, y);
+
+    if (e.type === 'spider') {
+      ctx.fillStyle = '#ff2222';
+      ctx.beginPath();
+      ctx.arc(0, 0, size * 0.7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ff6666';
+      ctx.lineWidth = 2;
+      for (let l = -1; l <= 1; l += 2) {
+        for (let k = -1; k <= 1; k++) {
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.lineTo(l * size * 1.1, k * size * 0.6);
+          ctx.stroke();
+        }
+      }
+    } else if (e.type === 'debris') {
+      ctx.rotate(e.rot);
+      ctx.fillStyle = '#22dd55';
+      ctx.fillRect(-size * 0.7, -size * 0.7, size * 1.4, size * 1.4);
+      ctx.strokeStyle = '#ffffff';
+      ctx.strokeRect(-size * 0.7, -size * 0.7, size * 1.4, size * 1.4);
+    } else if (e.type === 'gear') {
+      ctx.rotate(e.rot);
+      ctx.fillStyle = '#222';
+      ctx.strokeStyle = '#aa00ff';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, 0, size * 0.85, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else if (e.type === 'mailbox') {
+      ctx.fillStyle = '#ffdd00';
+      ctx.fillRect(-size * 0.8, -size * 0.55, size * 1.6, size * 1.1);
+      ctx.strokeStyle = '#ff6600';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-size * 0.8, -size * 0.55);
+      ctx.lineTo(0, 0);
+      ctx.lineTo(size * 0.8, -size * 0.55);
+      ctx.stroke();
+    } else if (e.type === 'bossOrb') {
+      ctx.fillStyle = '#00aaff';
+      ctx.beginPath();
+      ctx.arc(0, 0, size * 0.75, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(0, 0, size * 0.35, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  });
+}
+
+function drawBullets() {
+  bullets.forEach(b => {
+    const r = MIN_RADIUS + b.z * (MAX_RADIUS - MIN_RADIUS);
+    const x = CX + Math.cos(b.angle) * r;
+    const y = CY + Math.sin(b.angle) * r;
+    const size = 4 + b.z * 12;
+
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(b.angle + Math.PI / 2);
+
+    ctx.fillStyle = evolutionLevel >= 2 ? '#ffae00' : '#ffffff';
+    ctx.fillRect(-size, -size * 0.65, size * 2, size * 1.3);
+    ctx.strokeStyle = '#0055ff';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(-size, -size * 0.65);
+    ctx.lineTo(0, 0);
+    ctx.lineTo(size, -size * 0.65);
+    ctx.stroke();
+
+    ctx.restore();
+  });
+}
+
+function drawBoss() {
+  if (state !== 'BOSS') return;
+  const r = 45;
+  const x = CX + Math.cos(boss.angle) * r;
+  const y = CY + Math.sin(boss.angle) * r;
+
+  ctx.save();
+  ctx.translate(x, y);
+
+  ctx.fillStyle = '#e6e6fa';
+  ctx.strokeStyle = '#8a2be2';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(0, 0, 28, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#ff0033';
+  ctx.beginPath();
+  ctx.arc(-9, -4, 5, 0, Math.PI * 2);
+  ctx.arc(9, -4, 5, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+
+  // Boss health bar near top-center of canvas
+  const barW = 200;
+  ctx.fillStyle = '#330000';
+  ctx.fillRect(CX - barW / 2, 55, barW, 14);
+  ctx.fillStyle = '#ff0044';
+  ctx.fillRect(CX - barW / 2, 55, barW * (boss.hp / boss.maxHp), 14);
+  ctx.strokeStyle = '#fff';
+  ctx.strokeRect(CX - barW / 2, 55, barW, 14);
+}
+
+function drawParticles() {
+  particles.forEach(p => {
+    ctx.fillStyle = p.color;
+    ctx.fillRect(p.x - 2, p.y - 2, 4, 4);
+  });
+}
+
+function gameLoop() {
+  if (state === 'PLAYING' || state === 'BOSS') {
+    update();
+  }
+  drawTunnel();
+  drawBoss();
+  drawEnemies();
+  drawBullets();
+  if (state !== 'MENU') drawPlayer();
+  drawParticles();
+
+  requestAnimationFrame(gameLoop);
+}
+
+gameLoop();
+</script>
+</body>
+</html>
